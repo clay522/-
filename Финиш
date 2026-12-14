@@ -1,0 +1,182 @@
+import socket
+from flask import Flask, render_template_string, jsonify
+from scapy.all import ARP, Ether, srp, send
+
+app = Flask(__name__)
+
+# Укажите диапазон вашей локальной сети (по умолчанию 192.168.0.0/24 или 192.168.1.0/24)
+LOCAL_NETWORK = "192.168.0.0/24"
+
+def get_hostname(ip):
+    """Попытка получить сетевое имя компьютера по IP"""
+    try:
+        return socket.gethostbyaddr(ip)[0]
+    except socket.herror:
+        return "Неизвестно"
+
+def scan_network():
+    """Сканирование сети с помощью ARP-запросов"""
+    print(f"Сканирование сети {LOCAL_NETWORK}...")
+    
+    arp = ARP(pdst=LOCAL_NETWORK)
+    ether = Ether(dst="ff:ff:ff:ff:ff:ff")
+    packet = ether/arp
+
+    result = srp(packet, timeout=2, verbose=False)[0]
+
+    devices = []
+    for sent, received in result:
+        ip = received.psrc
+        mac = received.hwsrc
+        hostname = get_hostname(ip)
+        
+        devices.append({
+            'ip': ip,
+            'mac': mac,
+            'hostname': hostname
+        })
+    
+    return sorted(devices, key=lambda x: [int(num) for num in x['ip'].split('.')])
+
+# HTML-интерфейс с новым дизайном и кнопками включения
+HTML_TEMPLATE = """
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Панель Управления Сетью</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f4f6f9; margin: 0; padding: 20px; color: #333; }
+        .container { max-width: 950px; margin: 0 auto; background: white; padding: 30px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+        h1 { margin-top: 0; color: #2c3e50; border-bottom: 2px solid #ecf0f1; padding-bottom: 10px; }
+        .btn { background-color: #3498db; color: white; border: none; padding: 10px 20px; font-size: 16px; border-radius: 4px; cursor: pointer; transition: background 0.3s; }
+        .btn:hover { background-color: #2980b9; }
+        .btn-wake { background-color: #2ecc71; padding: 6px 12px; font-size: 13px; border-radius: 4px; border: none; color: white; cursor: pointer; }
+        .btn-wake:hover { background-color: #27ae60; }
+        .btn:disabled, .btn-wake:disabled { background-color: #bdc3c7; cursor: not-allowed; }
+        table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+        th, td { padding: 12px; text-align: left; border-bottom: 1px solid #ddd; }
+        th { background-color: #f8f9fa; color: #2c3e50; }
+        tr:hover { background-color: #f1f2f6; }
+        .loading { display: none; color: #7f8c8d; font-style: italic; margin-top: 10px; margin-left: 10px; }
+        code { background: #e7ebee; padding: 2px 6px; border-radius: 4px; font-family: monospace; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Панель Управления Локальной Сетью</h1>
+        <button class="btn" onclick="refreshNetwork()">Сканировать сеть</button>
+        <span id="loadingText" class="loading">Сканирование сети... Пожалуйста, подождите.</span>
+        
+        <table>
+            <thead>
+                <tr>
+                    <th>IP-Адрес</th>
+                    <th>Имя ПК (Hostname)</th>
+                    <th>MAC-Адрес</th>
+                    <th>Действие</th>
+                </tr>
+            </thead>
+            <tbody id="devices-list">
+                <tr>
+                    <td colspan="4" style="text-align:center; color:#95a5a6;">Нажмите кнопку выше для поиска устройств</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <script>
+        async function refreshNetwork() {
+            const btn = document.querySelector('.btn');
+            const loading = document.getElementById('loadingText');
+            const tbody = document.getElementById('devices-list');
+            
+            btn.disabled = true;
+            loading.style.display = 'inline';
+            
+            try {
+                const response = await fetch('/api/scan');
+                const devices = await response.json();
+                
+                tbody.innerHTML = '';
+                
+                if (devices.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;">Устройства не найдены</td></tr>';
+                } else {
+                    devices.forEach(dev => {
+                        const row = `<tr>
+                            <td><strong>${dev.ip}</strong></td>
+                            <td>${dev.hostname}</td>
+                            <td><code>${dev.mac}</code></td>
+                            <td>
+                                <button class="btn-wake" onclick="wakeDevice('${dev.mac}', this)">🔌 Включить</button>
+                            </td>
+                        </tr>`;
+                        tbody.innerHTML += row;
+                    });
+                }
+            } catch (error) {
+                alert('Ошибка при сканировании сети');
+                console.error(error);
+            } finally {
+                btn.disabled = false;
+                loading.style.display = 'none';
+            }
+        }
+
+        async function wakeDevice(mac, button) {
+            button.disabled = true;
+            const originalText = button.innerText;
+            button.innerText = '⚡ Отправка...';
+            
+            try {
+                const response = await fetch(`/api/wake/${mac}`);
+                const result = await response.json();
+                if (result.status === 'success') {
+                    alert('Пакет включения (Wake-on-LAN) успешно отправлен!');
+                } else {
+                    alert('Ошибка: ' + result.message);
+                }
+            } catch (error) {
+                alert('Не удалось отправить запрос на сервер');
+            } finally {
+                button.disabled = false;
+                button.innerText = originalText;
+            }
+        }
+    </script>
+</body>
+</html>
+"""
+
+@app.route('/')
+def home():
+    return render_template_string(HTML_TEMPLATE)
+
+@app.route('/api/scan')
+def api_scan():
+    devices = scan_network()
+    return jsonify(devices)
+
+@app.route('/api/wake/<mac>')
+def wake_on_lan(mac):
+    """Удаленное включение компьютера по MAC-адресу через Magic Packet"""
+    try:
+        clean_mac = mac.replace(":", "").replace("-", "")
+        if len(clean_mac) != 12:
+            return jsonify({"status": "error", "message": "Неверный формат MAC-адреса"})
+        
+        # Создаем Magic Packet: 6 байт FF + 16 повторений MAC-адреса
+        packet_hex = "F" * 12 + clean_mac * 16
+        magic_packet = bytes.fromhex(packet_hex)
+        
+        # Отправляем широковещательный пакет в сеть через Scapy
+        send(Ether(dst="ff:ff:ff:ff:ff:ff")/magic_packet, verbose=False)
+        return jsonify({"status": "success", "message": f"Пакет отправлен на {mac}"})
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)})
+
+if __name__ == '__main__':
+    # Обязательно запускать от имени Администратора!
+    app.run(host='0.0.0.0', port=5000, debug=True)
